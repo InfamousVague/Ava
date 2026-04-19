@@ -1,0 +1,14 @@
+{
+  "name": "ava-live2d-renderer",
+  "version": "1.0.0",
+  "description": "Renders Live2D model expressions to PNG sequences for the Ava Watch app",
+  "type": "module",
+  "scripts": {
+    "render": "node render.js"
+  },
+  "dependencies": {
+    "http-server": "^14.1.1",
+    "puppeteer": "^23.0.0",
+    "sharp": "^0.34.5"
+  }
+}

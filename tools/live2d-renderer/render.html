@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Live2D Renderer</title>
+  <style>
+    html, body { margin:0; padding:0; background: transparent; }
+    #stage { display: block; }
+  </style>
+  <!-- Live2D Cubism Core (required to decode .moc3) -->
+  <script src="https://cubism.live2d.com/sdk-web/cubismcore/live2dcubismcore.min.js"></script>
+  <!-- PixiJS v6 (pinned because pixi-live2d-display is built against it) -->
+  <script src="https://cdn.jsdelivr.net/npm/pixi.js@6.5.10/dist/browser/pixi.min.js"></script>
+  <!-- pixi-live2d-display cubism4 bundle -->
+  <script src="https://cdn.jsdelivr.net/npm/pixi-live2d-display@0.4.0/dist/cubism4.min.js"></script>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <script>
+    const { Live2DModel } = PIXI.live2d;
+
+    // Canvas size drives output resolution. Start big, Puppeteer can crop/scale later.
+    const CANVAS_W = 1024;
+    const CANVAS_H = 1024;
+
+    const canvas = document.getElementById('stage');
+    canvas.width = CANVAS_W;
+    canvas.height = CANVAS_H;
+
+    const app = new PIXI.Application({
+      view: canvas,
+      width: CANVAS_W,
+      height: CANVAS_H,
+      backgroundAlpha: 0,  // transparent background
+      antialias: true,
+      preserveDrawingBuffer: true,  // required so toDataURL works
+    });
+
+    let model = null;
+    let ready = false;
+    let defaultParamValues = [];   // snapshot of rest-pose param values
+
+    // Shared tracking vars so we can compute a stable frame for each capture
+    window.renderState = { ready: false, error: null };
+
+    // ---- Public API exposed to Puppeteer via window.* ----
+
+    window.loadModel = async function(modelUrl) {
+      try {
+        model = await Live2DModel.from(modelUrl, { autoUpdate: true });
+        app.stage.addChild(model);
+
+        // Scale up so face + neck fill the canvas (tighter framing for Watch).
+        const scale = (CANVAS_H / model.height) * 3.6;
+        model.scale.set(scale);
+        model.anchor.set(0.5, 0.0);      // anchor at top center
+        model.x = CANVAS_W / 2;
+        model.y = -model.height * scale * 0.03;  // pull up slightly so head isn't clipped at top
+
+        // Disable the model's built-in random "idle" motion — we want a controlled base
+        // (expressions are applied on top of whatever parameters are active)
+        if (model.internalModel.motionManager) {
+          model.internalModel.motionManager.stopAllMotions();
+        }
+
+        // Disable BOTH auto-blink and auto-breath. We drive every animated
+        // parameter ourselves in render.js so all motion has a period that
+        // divides evenly into the loop duration (perfect wrap-around).
+        if (model.internalModel.eyeBlink) model.internalModel.eyeBlink = null;
+        if (model.internalModel.breath) model.internalModel.breath = null;
+
+        // Snapshot the default (rest-pose) parameter values so we can reset between tasks
+        const core = model.internalModel.coreModel;
+        // Advance once so defaults are populated
+        model.update(33);
+        const count = core.getParameterCount();
+        defaultParamValues = new Array(count);
+        for (let i = 0; i < count; i++) {
+          defaultParamValues[i] = core.getParameterDefaultValue(i);
+        }
+
+        window.renderState.ready = true;
+        return { ok: true, width: model.width, height: model.height };
+      } catch (e) {
+        window.renderState.error = e.toString();
+        return { ok: false, error: e.toString() };
+      }
+    };
+
+    // Cache of the currently-active expression's parameter deltas so we can re-apply
+    // them every frame (the Live2D physics/idle step reverts them otherwise).
+    window._activeExpression = null;
+
+    // Apply an expression file by URL — reads the .exp3.json and stores its
+    // parameter deltas so step() can re-apply them each frame.
+    window.applyExpression = async function(expUrl) {
+      if (!model) return { ok: false, error: 'no model' };
+      try {
+        const res = await fetch(expUrl);
+        const json = await res.json();
+        // .exp3.json structure:
+        //   { "Type": "Live2D Expression",
+        //     "Parameters": [{ "Id": "ParamX", "Value": 0.5, "Blend": "Add" }, ...] }
+        const params = json.Parameters || [];
+        window._activeExpression = params;
+        // Apply once immediately
+        applyExpressionParams(params);
+        return { ok: true, paramCount: params.length };
+      } catch (e) {
+        return { ok: false, error: e.toString() };
+      }
+    };
+
+    function applyExpressionParams(params) {
+      if (!model) return;
+      const core = model.internalModel.coreModel;
+      for (const p of params) {
+        const idx = core.getParameterIndex(p.Id);
+        if (idx < 0) continue;
+        const blend = p.Blend || 'Add';
+        if (blend === 'Add') {
+          const current = core.getParameterValueByIndex(idx);
+          core.setParameterValueByIndex(idx, current + p.Value);
+        } else if (blend === 'Multiply') {
+          const current = core.getParameterValueByIndex(idx);
+          core.setParameterValueByIndex(idx, current * p.Value);
+        } else {
+          // Overwrite
+          core.setParameterValueByIndex(idx, p.Value);
+        }
+      }
+    }
+
+    // Clear any active expression AND reset all parameters to their rest-pose defaults.
+    // Called at the start of each render task so expressions don't leak between tasks.
+    window.clearExpression = function() {
+      window._activeExpression = null;
+      window._paramOverrides = null;
+      if (!model) return;
+      const core = model.internalModel.coreModel;
+      for (let i = 0; i < defaultParamValues.length; i++) {
+        core.setParameterValueByIndex(i, defaultParamValues[i]);
+      }
+    };
+
+    window._paramOverrides = null;
+
+    // List all model parameters — useful for discovering what we can drive.
+    window.listParams = function() {
+      if (!model) return [];
+      const core = model.internalModel.coreModel;
+      // Cubism Core JS exposes _parameterIds array and _parameterValues TypedArray
+      const ids = core._parameterIds || [];
+      const vals = core._parameterValues || [];
+      const mins = core._parameterMinimumValues || [];
+      const maxs = core._parameterMaximumValues || [];
+      const defs = core._parameterDefaultValues || [];
+      return ids.map((id, i) => ({
+        id,
+        value: vals[i],
+        min: mins[i],
+        max: maxs[i],
+        default: defs[i],
+      }));
+    };
+
+    // Set a parameter directly by ID AND remember it so step() re-applies each frame.
+    window.setParam = function(id, value) {
+      if (!model) return { ok: false };
+      const core = model.internalModel.coreModel;
+      const idx = core.getParameterIndex(id);
+      if (idx < 0) return { ok: false, error: 'unknown param' };
+      core.setParameterValueByIndex(idx, value);
+      if (!window._paramOverrides) window._paramOverrides = {};
+      window._paramOverrides[id] = value;
+      return { ok: true };
+    };
+
+    // Force a manual update tick + render.
+    // We re-apply expression params AND direct overrides after each update so
+    // physics and idle motion don't drift the parameters away from target.
+    window.step = function(deltaMs) {
+      if (!model) return;
+      model.update(deltaMs || 33);
+      if (window._activeExpression) {
+        applyExpressionParams(window._activeExpression);
+      }
+      if (window._paramOverrides) {
+        const core = model.internalModel.coreModel;
+        for (const [id, value] of Object.entries(window._paramOverrides)) {
+          const idx = core.getParameterIndex(id);
+          if (idx >= 0) core.setParameterValueByIndex(idx, value);
+        }
+      }
+      app.renderer.render(app.stage);
+    };
+
+    // Capture current canvas as PNG data URL
+    window.capture = function() {
+      app.renderer.render(app.stage);
+      return canvas.toDataURL('image/png');
+    };
+
+    // Sleep helper for Puppeteer flows
+    window.sleep = function(ms) {
+      return new Promise(r => setTimeout(r, ms));
+    };
+  </script>
+</body>
+</html>
