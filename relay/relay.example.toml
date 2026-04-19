@@ -1,0 +1,32 @@
+# Ava Relay config. Copy to relay.toml and fill in.
+
+[server]
+# Address to bind. On mattssoftware behind a TLS-terminating reverse proxy,
+# 127.0.0.1 is fine.
+bind = "127.0.0.1:7540"
+
+# Path to the SQLite file. Relative paths resolved against CWD.
+db_path = "ava-relay.sqlite"
+
+[auth]
+# Apple team + bundle identifier that devices will sign in from. Used to verify
+# the `aud` claim on the Sign-in-with-Apple JWT.
+apple_bundle_id = "com.matt.ava"
+
+[integrations.github]
+client_id = ""
+client_secret = ""
+
+[integrations.notion]
+client_id = ""
+client_secret = ""
+redirect_uri = "https://mattssoftware.com/ava/oauth/notion/callback"
+
+[integrations.macrofactor]
+# Filled in once MacroFactor API access is granted.
+client_id = ""
+client_secret = ""
+
+[integrations.myfitnesspal]
+# Unofficial API; fragile. User-provided username + password stored AES-GCM.
+enabled = false
