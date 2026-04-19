@@ -1,0 +1,41 @@
+name: Ava
+options:
+  bundleIdPrefix: com.matt
+  deploymentTarget:
+    watchOS: "11.0"
+  xcodeVersion: "26.4"
+
+targets:
+  Ava Watch App:
+    type: application
+    platform: watchOS
+    sources:
+      - path: Ava Watch App
+        excludes:
+          - Resources/Animations
+      # The animation frames are ~5000 files — use a folder reference
+      # (blue folder in Xcode) so the project doesn't list every PNG.
+      # The bundle keeps the subdirectory structure, so code can look them up
+      # with Bundle.main.urls(forResourcesWithExtension:subdirectory:).
+      - path: Ava Watch App/Resources/Animations
+        type: folder
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.matt.ava
+        PRODUCT_NAME: Ava
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Ava
+        INFOPLIST_KEY_WKApplication: YES
+        INFOPLIST_KEY_WKWatchOnly: YES
+        SUPPORTED_PLATFORMS: "watchsimulator watchos"
+        SDKROOT: watchos
+        TARGETED_DEVICE_FAMILY: "4"
+        DEVELOPMENT_TEAM: F6ZAL7ANAD
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: "Ava Watch App/Ava.entitlements"
+        SWIFT_STRICT_CONCURRENCY: complete
+        INFOPLIST_KEY_NSHealthShareUsageDescription: "Ava reads your activity and sleep to keep your Fitness and Rest stats honest."
